@@ -1,18 +1,23 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Store, User, ShoppingBag, Compass, Package, LayoutDashboard, ReceiptText, Utensils, Coffee, CakeSlice, Bike } from './Icons';
-import { MarketHome, TopBar, StoreModal, CartDrawer, ClientOrders } from './MarketView';
+import { MarketHome, TopBar, StoreModal, CartDrawer, ClientOrders, TrackingModal } from './MarketView';
 import BusinessProducts from './BusinessProducts';
 import BusinessProfile from './BusinessProfile';
 import ClientProfile from './ClientProfile';
 import { listProducts, friendlyProductError } from './productService';
 import { watchNegocios, watchNegocio, updateNegocio, watchOrders, createOrder, advanceOrder, acceptOrder, cancelOrder, friendlyMarketError, calcPrepMin, checkOrder, extendOrder, markFinishing, finishOrder } from './marketService';
 import { BizTopBar, BizSummary, BizConfirm } from './BusinessView';
+import { useUserLocation, distanceKm, hasCoords, addressLine } from './geo';
+import { saveAddress } from './authService';
+import AddressModal from './AddressModal';
 import OrdersBoard, { useNow, fmtLeft, fmtHour } from './OrdersBoard';
 
+// true = las Cloud Functions de Firebase aceptan, programan y notifican los pedidos (ya desplegadas).
+// false = todo lo hace el panel del negocio abierto en el navegador (Fase 1).
 const CLOUD_AUTOMATION = false;
 
-const DELIVERY_FEE = 20; 
-const FREE_SHIPPING_FROM = 250; 
+const DELIVERY_FEE = 20; // Envío fijo por ahora
+const FREE_SHIPPING_FROM = 250; // Envío gratis desde este subtotal (pon 0 para desactivar)
 const statusLabels = ['Esperando aceptación', 'En preparación', 'Listo para entregar', 'Entregado', 'Cancelado'];
 const ICONS = { Comida: Utensils, Bebidas: Coffee, Postres: CakeSlice };
 const COVERS = { Postres: 'cake', Bebidas: 'coffee' };
@@ -20,6 +25,7 @@ const soldOut = p => !p.available || (typeof p.stock === 'number' && p.stock <= 
 const decorate = n => ({ ...n, Icon: ICONS[n.categoria] || Store, cover: COVERS[n.categoria] || '' });
 const money = value => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 2 }).format(value);
 
+// ids SIN acento, igual que en la base de datos
 const DIAS_RESUMEN = [
   { id: 'lunes', nombre: 'Lun' },
   { id: 'martes', nombre: 'Mar' },
@@ -46,6 +52,7 @@ function Intro({ title, subtitle, children }) {
   return <div className="intro"><div><h1>{title}</h1><p className="muted">{subtitle}</p></div>{children}</div>;
 }
 
+/* Galería simple con cambio automático (portada de la tienda) */
 function Gallery({ photos, fallback: Fallback }) {
   const [i, setI] = useState(0);
   const n = photos.length;
@@ -65,6 +72,7 @@ function Gallery({ photos, fallback: Fallback }) {
   );
 }
 
+/* Portada de la pantalla de la tienda */
 function StoreHero({ store, products, onBack, canOrder }) {
   const Icon = store.Icon || Store;
   const photos = [store.portada, ...(products || []).filter(p => p.imagen).map(p => p.imagen)].filter(Boolean).slice(0, 5);
@@ -100,7 +108,7 @@ function OrderCard({ order, business = false, auto = false, onAdvance, onCancel 
     {!business && order.estado === 1 && order.listoMs && <p className="notice" style={{ marginTop: 10 }}>{left > 0 ? <>Tu pedido estará listo en aprox. <strong>{Math.ceil(left / 60000)} min</strong> (≈ {fmtHour(order.listoMs)}){order.retrasoMin > 0 ? ' · el negocio informó un pequeño retraso' : ''}</> : 'Ya casi: el negocio está terminando tu pedido.'}</p>}
     {!business && order.estado === 2 && <p className="notice" style={{ marginTop: 10 }}>🎉 ¡Tu pedido está listo! {order.recoger ? 'Pasa a recogerlo.' : 'Va en camino.'}</p>}
     {order.estado === 4 && order.motivo && <p className="muted" style={{ marginTop: 8 }}>Motivo: {order.motivo}</p>}
-    {business && !order.recoger && order.direccion && <p className="muted">Entregar en: {order.direccion}</p>}
+    {business && !order.recoger && order.direccion && <p className="muted">Entregar en: {order.direccion}{order.dirReferencias ? ` · Ref: ${order.dirReferencias}` : ''}</p>}
     {business && order.clienteCel && <p className="muted">Teléfono del cliente: {order.clienteCel}</p>}
     {order.items.map((item, i) => <div className="order row" key={(item.key || item.id) + i}><span>{item.quantity} × {item.name}{item.detalle?.length > 0 && <small style={{ display: 'block', opacity: .75 }}>{item.detalle.join(' · ')}</small>}{item.nota && <small style={{ display: 'block', opacity: .75, fontStyle: 'italic' }}>“{item.nota}”</small>}</span><strong>{money(item.price * item.quantity)}</strong></div>)}
     <div className="total row"><strong>Total</strong><h2>{money(order.total)}</h2></div>
@@ -114,30 +122,59 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
   const role = accountRole === 'negocio' ? 'business' : 'client';
   const guest = accountRole === 'invitado';
   const uid = profile.uid;
-  const [me, setMe] = useState(profile); 
+  const [me, setMe] = useState(profile); // datos del usuario (se actualizan al editar el perfil)
   const [page, setPage] = useState(role === 'business' ? 'Resumen' : 'Explorar');
-  const [negocios, setNegocios] = useState(null);     
-  const [myNegocio, setMyNegocio] = useState(null);    
+  const [negocios, setNegocios] = useState(null);      // todos los negocios (cliente)
+  const [myNegocio, setMyNegocio] = useState(null);    // mi negocio (negocio)
   const [orders, setOrders] = useState([]);
-  const [products, setProducts] = useState(null);     
+  const [products, setProducts] = useState(null);      // productos de mi negocio
   const [productsError, setProductsError] = useState('');
   const [storeId, setStoreId] = useState(null);
   const [storeProducts, setStoreProducts] = useState(null);
-  const [storeModal, setStoreModal] = useState(false);   
-  const [covers, setCovers] = useState({});            
-  const [dishes, setDishes] = useState({});           
+  const [storeModal, setStoreModal] = useState(false);   // ventana grande del menú de un local
+  const [covers, setCovers] = useState({});            // fotos de productos por negocio
+  const [menus, setMenus] = useState({});              // todos los productos (nombre/descr.) por negocio, para buscar por comida
+  const [dishes, setDishes] = useState({});            // platillos con foto por negocio (para el carrusel)
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('Todo');
   const [cart, setCart] = useState(null);
   const [pickup, setPickup] = useState(false);
+  const userLoc = useUserLocation();   // ubicación del cliente para ordenar por cercanía
+  const [addrOpen, setAddrOpen] = useState(false);       // ventana del mapa para la dirección de entrega
+  const [trackId, setTrackId] = useState(null);         // pedido cuyo seguimiento en vivo está abierto
+  const [originMode, setOriginMode] = useState('address'); // 'address' = cerca de mi dirección · 'gps' = cerca de mi ubicación actual
   const [notice, setNotice] = useState('');
   const [sending, setSending] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
-  const [railOpen, setRailOpen] = useState(false);   
-  const [toCancel, setToCancel] = useState(null);
+  const [railOpen, setRailOpen] = useState(false);   // menú lateral expandido (táctil)
+  const [toCancel, setToCancel] = useState(null); // pedido pendiente de confirmar cancelación
   const fail = e => setNotice(friendlyMarketError(e));
 
-  const [autoFailed, setAutoFailed] = useState([]);   
+  // Dirección de entrega (con punto en el mapa) y desde dónde se miden las distancias
+  const addrPos = me.ubicacion && typeof me.ubicacion.lat === 'number' ? { lat: me.ubicacion.lat, lng: me.ubicacion.lng } : null;
+  const useAddr = originMode === 'address' && !!addrPos;
+  const origin = useAddr ? addrPos : userLoc.pos;
+  const locView = {
+    ...userLoc, pos: origin, source: useAddr ? 'address' : origin ? 'gps' : null,
+    hasAddress: !!addrPos, addrLabel: addressLine(me),
+    useGps: () => { setOriginMode('gps'); userLoc.request(); },
+    useAddress: () => setOriginMode('address'),
+  };
+  const saveAddr = async a => {
+    const patch = guest
+      ? { direccion: a.direccion.trim().slice(0, 200), ubicacion: { lat: a.lat, lng: a.lng }, dirColonia: (a.dirColonia || '').trim(), dirCP: a.dirCP || '', dirTipo: a.dirTipo, dirDetalle: (a.dirDetalle || '').trim(), dirReferencias: (a.dirReferencias || '').trim() }
+      : await saveAddress(uid, a);   // si falla, el error llega a la ventana
+    setMe(previous => ({ ...previous, ...patch }));
+    setOriginMode('address');
+    setAddrOpen(false);
+    setNotice('Dirección guardada. Ahora ves los locales más cercanos a ella.');
+  };
+  const trackOrder = trackId ? orders.find(o => o.id === trackId) : null;
+  const trackModal = trackOrder && trackOrder.estado >= 1 ? <TrackingModal order={trackOrder} onClose={() => setTrackId(null)} /> : null;
+  const addressModal = <AddressModal open={addrOpen} initial={me} onSave={saveAddr} onClose={() => setAddrOpen(false)} />;
+
+  // Pedidos automáticos: el negocio los activa o desactiva (negocios/{uid}.autoPedidos)
+  const [autoFailed, setAutoFailed] = useState([]);   // pedidos que no se pudieron aceptar solos
   const [autoTick, setAutoTick] = useState(0);
   const autoBusy = useRef(false);
   const autoTried = useRef(new Set());
@@ -169,7 +206,7 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
           const msg = `Tu pedido de ${o.negocioNombre} está listo ${o.recoger ? 'para recoger' : 'y va en camino'}.`;
           setNotice(`🎉 ${msg}`);
           try { if (window.Notification?.permission === 'granted') new Notification('¡Pedido listo!', { body: msg }); } catch { /* sin permiso */ }
-        } else if (o.estado === 1) setNotice(`${o.negocioNombre} aceptó tu pedido y ya lo está preparando.`);
+        } else if (o.estado === 1) { setNotice(`${o.negocioNombre} aceptó tu pedido y ya lo está preparando.`); if (!o.recoger) setTrackId(o.id); }
         else if (o.estado === 4) setNotice(`Tu pedido fue cancelado${o.motivo ? `: ${o.motivo}` : '.'}`);
       }
       prevEstados.current[o.id] = o.estado;
@@ -186,16 +223,16 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
         const check = checkOrder(next, products, myNegocio);
         if (check.ok) {
           const prepMin = calcPrepMin(next.items, products, myNegocio, next.recoger);
-          setProducts(await acceptOrder(next, products, { prepMin })); 
+          setProducts(await acceptOrder(next, products, { prepMin })); // valida, descuenta existencias y pasa a "En preparación"
           setNotice(`Pedido #${next.id.slice(0, 6).toUpperCase()} aceptado automáticamente (${prepMin} min).`);
         } else if (check.tipo === 'cerrado' && autoTotal) {
-          setProducts(await cancelOrder(next, products, check.motivo, 'sistema'));
+          setProducts(await cancelOrder(next, products, check.motivo, 'sistema')); // modo completo: se cancela con aviso al cliente
           setNotice(`Pedido #${next.id.slice(0, 6).toUpperCase()} cancelado: ${check.motivo}`);
         } else if (check.tipo === 'cerrado') {
-          setAutoFailed(list => [...list, next.id]); 
+          setAutoFailed(list => [...list, next.id]); // queda pendiente para decisión del negocio
           setNotice(`Pedido #${next.id.slice(0, 6).toUpperCase()} recibido con el negocio cerrado. Decide si lo aceptas.`);
         } else {
-          setProducts(await cancelOrder(next, products, check.motivo, 'sistema'));
+          setProducts(await cancelOrder(next, products, check.motivo, 'sistema')); // se conserva con su motivo
           setNotice(`Pedido #${next.id.slice(0, 6).toUpperCase()} cancelado: ${check.motivo}`);
         }
       } catch (e) {
@@ -208,7 +245,7 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
     })();
   }, [role, orders, products, myNegocio, autoAccept, autoTotal, autoTick]);
 
-
+  // Modo automático completo: al terminar el tiempo pasa a "Listo"; 30 min después se cierra como entregado
   const ordersRef = useRef(orders);
   ordersRef.current = orders;
   const autoMoved = useRef(new Set());
@@ -241,13 +278,13 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
     setStoreProducts(null);
     listProducts(storeId).then(setStoreProducts).catch(e => { setStoreProducts([]); fail(e); });
   }, [page, storeId, storeModal]);
- 
+  // los avisos desaparecen solos
   useEffect(() => {
     if (!notice) return;
     const t = setTimeout(() => setNotice(''), 4500);
     return () => clearTimeout(t);
   }, [notice]);
-
+  // Trae hasta 4 fotos de productos por negocio para las tarjetas
   useEffect(() => {
     if (role !== 'client' || !negocios) return;
     let alive = true;
@@ -257,9 +294,10 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
         .then(list => {
           if (!alive) return;
           setCovers(c => ({ ...c, [n.id]: list.filter(p => p.imagen).slice(0, 4).map(p => p.imagen) }));
+          setMenus(m => ({ ...m, [n.id]: list.filter(p => p.available !== false).map(p => ({ id: p.id, name: p.name, price: p.price, image: p.imagen || '', description: p.description || '', storeId: n.id, storeName: n.nombre, open: n.abierto !== false })) }));
           setDishes(d => ({ ...d, [n.id]: list.filter(p => p.imagen && p.available !== false && p.stock !== 0).slice(0, 6).map(p => ({ id: p.id, name: p.name, price: p.price, image: p.imagen, description: p.description || '', storeId: n.id, storeName: n.nombre, open: n.abierto !== false })) }));
         })
-        .catch(() => { if (alive) { setCovers(c => ({ ...c, [n.id]: [] })); setDishes(d => ({ ...d, [n.id]: [] })); } });
+        .catch(() => { if (alive) { setCovers(c => ({ ...c, [n.id]: [] })); setMenus(m => ({ ...m, [n.id]: [] })); setDishes(d => ({ ...d, [n.id]: [] })); } });
     });
     return () => { alive = false; };
   }, [role, negocios]);
@@ -275,9 +313,23 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
   const completed = orders.filter(o => o.estado === 3);
   const lowLimit = myNegocio?.umbral ?? 5;
   const low = (products || []).filter(p => typeof p.stock === 'number' && p.stock <= lowLimit);
-  const visible = (negocios || []).filter(n => (category === 'Todo' || n.categoria === category) && (n.nombre || '').toLocaleLowerCase('es').includes(query.toLocaleLowerCase('es')));
+  // Búsqueda: por negocio, categoría o comida (nombre/descripción de sus productos), sin importar la categoría elegida
+  const norm = t => (t || '').toLocaleLowerCase('es').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  const q = norm(query);
+  const matchDish = p => norm(p.name).includes(q) || norm(p.description).includes(q);
+  const visible = (negocios || []).filter(n => {
+    if (!q) return category === 'Todo' || n.categoria === category;
+    return norm(n.nombre).includes(q) || norm(n.categoria).includes(q) || norm(n.descripcion).includes(q) || (menus[n.id] || []).some(matchDish);
+  });
 
+  // Platillos para el carrusel: se intercalan los locales (1.º de cada uno, luego 2.º…) para dar variedad.
+  // Si se está buscando comida, se muestran los platillos que coinciden.
   const carouselDishes = (() => {
+    if (q) {
+      const hits = [];
+      visible.forEach(n => (menus[n.id] || []).forEach(p => { if (p.image && matchDish(p) && hits.length < 10) hits.push(p); }));
+      if (hits.length) return hits;
+    }
     const lists = (visible || []).map(n => dishes[n.id] || []);
     const out = [];
     for (let i = 0; i < 6 && out.length < 10; i++) lists.forEach(l => { if (l[i] && out.length < 10) out.push(l[i]); });
@@ -311,10 +363,11 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
   async function confirmOrder() {
     if (guest) { onRequestLogin?.(); return; }
     if (!cart || sending) return;
-    if (!pickup && !me.direccion) { setNotice('Agrega tu dirección de entrega en Mi perfil, o elige Recoger.'); setCartOpen(false); setPage('Mi perfil'); return; }
+    // A domicilio basta con tener una dirección escrita; el punto en el mapa es opcional (el pedido le llega al negocio igual)
+    if (!pickup && !addressLine(me).trim()) { setNotice('Agrega tu dirección de entrega, o elige Recoger.'); setCartOpen(false); setAddrOpen(true); return; }
     setSending(true);
     try {
-      await createOrder({ negocioId: cart.storeId, negocioNombre: cart.storeName, clienteId: uid, clienteNombre: me.nombre || 'Cliente', clienteCel: me.cel || '', direccion: pickup ? '' : me.direccion, items: cart.items, subtotal, envio: fee, total, recoger: pickup, prepMinEst: calcPrepMin(cart.items, storeProducts || [], store, pickup) });
+      await createOrder({ negocioId: cart.storeId, negocioNombre: cart.storeName, negocioDireccion: store?.direccion || '', negocioUbicacion: hasCoords(store) ? { lat: store.lat, lng: store.lng } : null, clienteId: uid, clienteNombre: me.nombre || 'Cliente', clienteCel: me.cel || '', direccion: pickup ? '' : addressLine(me), ubicacion: pickup ? null : addrPos, dirColonia: pickup ? '' : (me.dirColonia || ''), dirTipo: pickup ? '' : (me.dirTipo || ''), dirDetalle: pickup ? '' : (me.dirDetalle || ''), dirReferencias: pickup ? '' : (me.dirReferencias || ''), items: cart.items, subtotal, envio: fee, total, recoger: pickup, prepMinEst: calcPrepMin(cart.items, storeProducts || [], store, pickup) });
       setCart(null); setCartOpen(false); setPage('Mi pedido'); setNotice('¡Pedido enviado! El negocio lo verá de inmediato.');
     } catch (e) { fail(e); } finally { setSending(false); }
   }
@@ -322,7 +375,7 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
     try {
       if (order.estado === 0 && products) {
         const prepMin = calcPrepMin(order.items, products, myNegocio, order.recoger);
-        setProducts(await acceptOrder(order, products, { prepMin })); 
+        setProducts(await acceptOrder(order, products, { prepMin })); // acepta y descuenta existencias
       } else if (order.estado === 1) await finishOrder(order.id);
       else await advanceOrder(order.id, order.estado + 1);
     } catch (e) { fail(e); }
@@ -344,10 +397,12 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
   const go = label => { setPage(label); setNotice(''); setRailOpen(false); setStoreModal(false); };
   const backPage = role === 'business' ? 'Mi negocio' : 'Explorar';
 
+  // Productos que coinciden con la búsqueda (se muestran directamente como resultados)
+  const productHits = q ? visible.flatMap(n => (menus[n.id] || []).filter(matchDish).map(p => ({ ...p, dist: origin && hasCoords(n) ? distanceKm(origin, { lat: n.lat, lng: n.lng }) : null }))).sort((a, b) => (b.open - a.open) || (norm(b.name).startsWith(q) - norm(a.name).startsWith(q)) || ((a.dist ?? 1e9) - (b.dist ?? 1e9))).slice(0, 24) : [];
   const toCard = n => ({
     id: n.id,
     name: n.nombre,
-    description: n.descripcion || `Negocio local · ${n.categoria}`,
+    description: n.descripcion || 'Negocio local',
     categoryLabel: n.categoria || 'Local',
     image: photoOf(n),
     open: n.abierto !== false,
@@ -358,6 +413,10 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
     schedule: todayText(n.horario),
     horario: n.horario || null,
     telefono: n.telefono || '',
+    direccion: n.direccion || '',
+    lat: hasCoords(n) ? n.lat : null,
+    lng: hasCoords(n) ? n.lng : null,
+    dist: origin && hasCoords(n) ? distanceKm(origin, { lat: n.lat, lng: n.lng }) : null,
     Icon: n.Icon,
   });
 
@@ -368,12 +427,13 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
   }));
 
   const topBar = role === 'client' ? (
+    <>
     <TopBar
-      address={me.direccion || 'Agrega tu dirección'}
+      address={me.direccion ? addressLine(me) : 'Agrega tu dirección'}
       query={query}
       onQuery={setQuery}
       onHome={() => go('Explorar')}
-      onAddress={() => go(guest ? 'Explorar' : 'Mi perfil')}
+      onAddress={() => setAddrOpen(true)}
       onOrders={() => go('Mi pedido')}
       onProfile={() => go('Mi perfil')}
       onCart={() => setCartOpen(true)}
@@ -384,6 +444,9 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
       name={me.nombre || 'Mi cuenta'}
       guest={guest}
     />
+    {addressModal}
+    {trackModal}
+    </>
   ) : null;
 
   const cartDrawer = role === 'client' ? (
@@ -398,14 +461,14 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
       freeFrom={FREE_SHIPPING_FROM}
       sending={sending}
       guest={guest}
-      address={me.direccion || ''}
+      address={me.direccion ? addressLine(me) : ''}
       notice={cartOpen ? notice : ''}
       onChange={changeQuantity}
       onClear={() => setCart(null)}
       onConfirm={confirmOrder}
       onClose={() => setCartOpen(false)}
       onLogin={onRequestLogin}
-      onAddAddress={() => { setCartOpen(false); go(guest ? 'Explorar' : 'Mi perfil'); }}
+      onAddAddress={() => { setCartOpen(false); setAddrOpen(true); }}
     />
   ) : null;
 
@@ -422,10 +485,11 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
     />
   ) : null;
 
+  // Resumen y Pedidos del negocio: diseño nuevo (fuera de #cerca-pro, igual que el panel del cliente)
   if (role === 'business' && (page === 'Resumen' || page === 'Pedidos' || page === 'Mi negocio' || page === 'Productos')) {
     return <>
       {bizTopBar}
-      <div className="mv-root min-h-screen bg-gradient-to-br from-orange-50 via-brand-surface to-emerald-50 bg-fixed text-brand-charcoal">
+      <div className="mv-root min-h-screen bg-brand-mustard text-brand-charcoal">
         <main className="mx-auto w-full max-w-[1400px] px-3 pb-16 pt-8 sm:px-4">
           {notice && <div role="status" className="mb-6 rounded-2xl bg-brand-mintLight px-5 py-3 text-sm font-semibold text-emerald-800">{notice}</div>}
           {page === 'Resumen' && (
@@ -456,14 +520,14 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
               <p className="mt-1 text-sm text-gray-500">Así te encontrarán tus clientes.</p>
             </div>
             <div className="grid gap-5 lg:grid-cols-2">
-              <section className="rounded-[26px] border border-white/80 bg-white/85 p-6 shadow-[0_4px_20px_-2px_rgba(20,20,22,0.08)] backdrop-blur">
+              <section className="rounded-2xl border border-white/80 bg-white/85 p-6 shadow-card backdrop-blur">
                 <span className={`inline-block rounded-lg px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wider ${open ? 'bg-brand-mintLight text-emerald-700' : 'bg-gray-100 text-gray-600'}`}>{open ? 'Abierto' : 'Pausado'}</span>
                 <h2 className="mt-3 font-display text-2xl font-extrabold">{myNegocio.nombre}</h2>
                 <p className="mt-1 text-sm text-gray-500">{myNegocio.categoria}{myNegocio.descripcion ? ` · ${myNegocio.descripcion}` : ''}</p>
                 <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-gray-600"><Bike aria-hidden="true" className="h-4 w-4 text-brand-coral" />Entrega a domicilio y recogida</p>
                 <button type="button" onClick={toggleOpen} className="mt-5 rounded-2xl border-2 border-gray-200 bg-white px-5 py-3 text-sm font-bold transition hover:border-brand-coral/50">{open ? 'Pausar nuevos pedidos' : 'Abrir negocio'}</button>
               </section>
-              <section className="rounded-[26px] border border-white/80 bg-white/85 p-6 shadow-[0_4px_20px_-2px_rgba(20,20,22,0.08)] backdrop-blur">
+              <section className="rounded-2xl border border-white/80 bg-white/85 p-6 shadow-card backdrop-blur">
                 <h2 className="font-display text-xl font-extrabold">Vista del cliente</h2>
                 <p className="mt-1 text-sm text-gray-500">Comprueba la presentación de tu menú.</p>
                 <button type="button" onClick={() => setPage('Escaparate')} className="mt-5 rounded-2xl bg-brand-coral px-5 py-3 text-sm font-bold text-white shadow-[0_12px_28px_-6px_rgba(255,90,54,0.45)] transition hover:bg-brand-coralDark">Ver escaparate</button>
@@ -498,38 +562,41 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
     </>;
   }
 
+  // Mis pedidos del cliente: mismo diseño que Explorar
   if (role === 'client' && page === 'Mi pedido') {
     return <>
       {topBar}
-      <div className="mv-root min-h-screen bg-gradient-to-br from-orange-50 via-brand-surface to-emerald-50 bg-fixed text-brand-charcoal">
+      <div className="mv-root min-h-screen bg-brand-mustard text-brand-charcoal">
         <main className="mx-auto w-full max-w-[1800px] px-3 pb-16 pt-8 sm:px-4">
           {notice && <div role="status" className="mb-6 rounded-2xl bg-brand-mintLight px-5 py-3 text-sm font-semibold text-emerald-800">{notice}</div>}
-          <ClientOrders orders={orders} onExplore={() => go('Explorar')} />
+          <ClientOrders orders={orders} onExplore={() => go('Explorar')} onTrack={setTrackId} />
         </main>
-        <p className="pb-8 text-center text-xs text-gray-400">KliparkLob · Tu tienda, más cerca de ti</p>
+        <p className="pb-8 text-center text-xs text-brand-charcoal/60">KliparkLob · Tu tienda, más cerca de ti</p>
       </div>
       {cartDrawer}
     </>;
   }
 
+  // Mi perfil del cliente: mismo diseño que Explorar
   if (role === 'client' && page === 'Mi perfil' && !guest) {
     return <>
       {topBar}
-      <div className="mv-root min-h-screen bg-gradient-to-br from-orange-50 via-brand-surface to-emerald-50 bg-fixed text-brand-charcoal">
+      <div className="mv-root min-h-screen bg-brand-mustard text-brand-charcoal">
         <main className="mx-auto w-full max-w-[1200px] px-3 pb-16 pt-8 sm:px-4">
           {notice && <div role="status" className="mb-6 rounded-2xl bg-brand-mintLight px-5 py-3 text-sm font-semibold text-emerald-800">{notice}</div>}
-          <ClientProfile uid={uid} me={me} orders={orders} onSaved={patch => setMe(previous => ({ ...previous, ...patch }))} onSeeOrders={() => go('Mi pedido')} />
+          <ClientProfile uid={uid} me={me} orders={orders} onSaved={patch => setMe(previous => ({ ...previous, ...patch }))} onSeeOrders={() => go('Mi pedido')} onEditAddress={() => setAddrOpen(true)} />
         </main>
-        <p className="pb-8 text-center text-xs text-gray-400">KliparkLob · Tu tienda, más cerca de ti</p>
+        <p className="pb-8 text-center text-xs text-brand-charcoal/60">KliparkLob · Tu tienda, más cerca de ti</p>
       </div>
       {cartDrawer}
     </>;
   }
 
+  // Pantalla Explorar del cliente: FUERA de #cerca-pro para que tu CSS viejo no la afecte
   if (role === 'client' && page === 'Explorar') {
     return <>
       {topBar}
-      <div className="mv-root min-h-screen bg-gradient-to-br from-orange-50 via-brand-surface to-emerald-50 bg-fixed text-brand-charcoal">
+      <div className="mv-root min-h-screen bg-brand-mustard text-brand-charcoal">
         <main className="w-full max-w-[1800px] mx-auto px-3 sm:px-4 pt-8 pb-16">
           {guest && (
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-brand-coralLight px-5 py-3 text-sm font-semibold text-brand-coral">
@@ -543,16 +610,19 @@ export default function KliparkDashboard({ accountRole, profile = {}, onLogout, 
             stores={visible.map(toCard)}
             loading={negocios === null}
             greeting={me.nombre ? `Hola, ${me.nombre}. ¿Qué se te antoja?` : '¿Qué se te antoja hoy?'}
-            address={me.direccion || 'Agrega tu dirección en Mi perfil'}
+            address={me.direccion ? addressLine(me) : 'Agrega tu dirección de entrega'}
             query={query}
             onQuery={setQuery}
             category={category}
             onCategory={setCategory}
             onOpen={openStore}
             dishes={carouselDishes}
+            productHits={productHits}
+            userLoc={locView}
+            onAddress={() => setAddrOpen(true)}
           />
         </main>
-        <p className="pb-8 text-center text-xs text-gray-400">KliparkLob · Tu tienda, más cerca de ti</p>
+        <p className="pb-8 text-center text-xs text-brand-charcoal/60">KliparkLob · Tu tienda, más cerca de ti</p>
       </div>
       {cartDrawer}
       {storeModal && store && (

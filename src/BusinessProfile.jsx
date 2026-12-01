@@ -2,6 +2,7 @@ import { useState } from "react";
 import { deleteField } from "firebase/firestore";
 import { updateNegocio, friendlyMarketError } from "./marketService";
 import { compressImage } from "./productService";
+import { LocationPicker } from "./StoreMap";
 
 const CATEGORIAS = [
   "Comida", "Bebidas", "Postres"
@@ -17,6 +18,7 @@ const DIAS = [
   { id: "domingo", nombre: "Dom" }
 ];
 
+// Crea un horario inicial sin días habilitados.
 function horarioInicial(horario) {
   return Object.fromEntries(
     DIAS.map(({ id }) => {
@@ -36,6 +38,7 @@ function horarioInicial(horario) {
   );
 }
 
+/** Formulario para editar el perfil público del negocio. */
 export default function BusinessProfile({ uid, negocio }) {
   const [form, setForm] = useState({
     nombre: negocio.nombre || "",
@@ -44,8 +47,10 @@ export default function BusinessProfile({ uid, negocio }) {
     telefono: negocio.telefono || "",
     horario: horarioInicial(negocio.horario),
     umbral: String(negocio.umbral ?? 5),
-    logo: negocio.logo || ""
+    logo: negocio.logo || "",
+    direccion: negocio.direccion || ""
   });
+  const [loc, setLoc] = useState(typeof negocio.lat === "number" && typeof negocio.lng === "number" ? { lat: negocio.lat, lng: negocio.lng } : null);
 
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
@@ -57,7 +62,7 @@ export default function BusinessProfile({ uid, negocio }) {
       [k]: e.target.value
     }));
 
-
+  // Cambiar si un día tiene servicio o no.
   function toggleDia(id) {
     setForm((previous) => ({
       ...previous,
@@ -71,7 +76,7 @@ export default function BusinessProfile({ uid, negocio }) {
     }));
   }
 
-
+  // Modificar la apertura o el cierre de un día.
   function cambiarHora(id, campo, valor) {
     setForm((previous) => ({
       ...previous,
@@ -128,6 +133,7 @@ export default function BusinessProfile({ uid, negocio }) {
       );
     }
 
+    // Comprobar que los días habilitados tengan un horario válido.
     for (const dia of DIAS) {
       const horarioDia = form.horario[dia.id];
 
@@ -157,7 +163,10 @@ export default function BusinessProfile({ uid, negocio }) {
         telefono: form.telefono.replace(/\D/g, ""),
         horario: form.horario,
         umbral,
-        logo: form.logo || deleteField()
+        logo: form.logo || deleteField(),
+        direccion: form.direccion.trim().slice(0, 200) || deleteField(),
+        lat: loc ? loc.lat : deleteField(),
+        lng: loc ? loc.lng : deleteField()
       });
 
       setMsg("Perfil y horarios guardados correctamente.");
@@ -216,6 +225,18 @@ export default function BusinessProfile({ uid, negocio }) {
               )}
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* Ubicación */}
+      <section className="rounded-[26px] border border-white/80 bg-white/85 p-6 shadow-[0_4px_20px_-2px_rgba(20,20,22,0.08)] backdrop-blur sm:p-8">
+        <h2 className="font-display text-2xl font-extrabold text-brand-charcoal">Ubicación del local</h2>
+        <p className="mt-1 text-sm text-gray-500">Los clientes verán tu local en el mapa y a qué distancia están de ti.</p>
+        <label className={`${label} mt-6 block`}>Dirección
+          <input maxLength={200} value={form.direccion} onChange={set("direccion")} placeholder="Calle, número, colonia y ciudad" className={`${input} mt-2 normal-case tracking-normal`} />
+        </label>
+        <div className="mt-4">
+          <LocationPicker value={loc} onChange={setLoc} address={form.direccion} />
         </div>
       </section>
 

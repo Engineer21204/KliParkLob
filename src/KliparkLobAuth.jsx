@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { registerUser, loginUser, loginWithGoogle, sendPhoneCode, confirmPhoneCode, completeProfile, resetPassword, friendlyError } from "./authService";
 
+// Activa/desactiva el acceso por celular (SMS). Puede requerir facturación en Firebase; si falla se avisa en pantalla.
 const PHONE_LOGIN = true;
 
 const CATEGORIAS = ["Comida", "Bebidas", "Postres"];
@@ -11,6 +12,7 @@ const BTN = "flex w-full items-center justify-center gap-2 rounded-2xl bg-brand-
 const BTN_GHOST = "flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-gray-200 bg-white/90 px-5 py-3.5 font-display text-[15px] font-bold text-brand-charcoal transition hover:border-brand-coral/50 active:scale-[0.98] disabled:opacity-60";
 const LINK = "font-bold text-brand-coral underline underline-offset-2 hover:text-brand-coralDark";
 
+/* ---------- Piezas ---------- */
 function Logo({ small = false }) {
   return (
     <div className="flex items-center gap-3">
@@ -116,6 +118,7 @@ function Segmented({ role, setRole }) {
   );
 }
 
+/* ---------- Pantallas ---------- */
 function Welcome({ go }) {
   return (
     <>
@@ -247,6 +250,7 @@ function Register({ go, role, setRole }) {
   );
 }
 
+/* Teléfono: 1) pedir el número, 2) validar el código */
 function Phone({ go, role, setRole }) {
   const [cel, setCel] = useState("");
   const [confirmation, setConfirmation] = useState(null);
@@ -303,9 +307,10 @@ function Phone({ go, role, setRole }) {
   );
 }
 
+/* Primer ingreso con Google/teléfono: elegir tipo de cuenta y completar datos */
 function Complete({ go, ctx, role: roleProp, setRole }) {
   const u = ctx.user || {};
-  const fixed = ctx.role; 
+  const fixed = ctx.role; // viene del registro (ya eligió cliente/negocio)
   const [role, setLocal] = useState(fixed || roleProp || "cliente");
   const [f, setF] = useState({ nombre: u.nombre || "", categoria: "", cel: u.cel || "" });
   const [err, setErr] = useState({});
@@ -395,6 +400,7 @@ function Done({ ctx, role, finish }) {
   );
 }
 
+/* ---------- App ---------- */
 export default function KliparkLobAuth({ initialScreen = "welcome", onAuth = () => {} }) {
   const [screen, setScreen] = useState(initialScreen);
   const [role, setRole] = useState("cliente");
@@ -402,15 +408,15 @@ export default function KliparkLobAuth({ initialScreen = "welcome", onAuth = () 
   const go = (s, c = {}) => { setCtx(c); setScreen(s); };
 
   return (
-    <div className="mv-root min-h-screen bg-gradient-to-br from-orange-100 via-brand-surface to-emerald-100 bg-fixed text-brand-charcoal">
+    <div className="mv-root min-h-screen bg-brand-mustard text-brand-charcoal">
       <div className="mx-auto grid min-h-screen max-w-6xl items-center gap-10 px-4 py-10 lg:grid-cols-[1fr_460px]">
         {/* Panel de marca */}
         <aside className="hidden lg:block">
           <Logo />
           <h2 className="mt-10 font-display text-5xl font-extrabold leading-[1.05] tracking-tight">Pide directo a los <span className="text-brand-coral">negocios que te encantan</span></h2>
-          <p className="mt-5 max-w-md text-lg text-gray-600">Cocinas y tiendas independientes, sin intermediarios. Paga en efectivo al recibir.</p>
-          <ul className="mt-8 space-y-3 text-sm font-semibold text-gray-700">
-            {["Pedidos con seguimiento en tiempo real", "Personaliza tu platillo a tu gusto", "El 100% de tu compra va al local"].map((t) => (
+          <p className="mt-5 max-w-md text-lg text-brand-charcoal/70">Cocinas y tiendas independientes, sin intermediarios. Paga en efectivo al recibir.</p>
+          <ul className="mt-8 space-y-3 text-sm font-semibold text-brand-charcoal">
+            {["Pedidos con seguimiento en tiempo real", "Personaliza tu platillo a tu gusto"].map((t) => (
               <li key={t} className="flex items-center gap-3"><span className="flex h-6 w-6 items-center justify-center rounded-full bg-brand-coral text-xs text-white">✓</span>{t}</li>
             ))}
           </ul>

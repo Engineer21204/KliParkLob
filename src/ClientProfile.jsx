@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { saveProfile } from "./authService";
+import { addressLine, tipoLugar, mapsLink } from "./geo";
 
 const money = (n) => new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" }).format(n);
 
 const INPUT = "w-full rounded-2xl border-2 border-gray-200 bg-white/90 px-4 py-3.5 text-[15px] font-medium text-brand-charcoal outline-none transition placeholder:text-gray-400 focus:border-brand-coral focus:ring-4 focus:ring-brand-coral/10 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500";
-const GLASS = "rounded-[28px] border border-white/80 bg-white/70 p-6 shadow-[0_18px_44px_-14px_rgba(20,20,22,0.18),inset_0_1px_0_rgba(255,255,255,0.9)] backdrop-blur-2xl sm:p-8";
+const GLASS = "rounded-2xl border border-white/80 bg-white/70 p-6 shadow-card backdrop-blur-2xl sm:p-8";
 
 const Label = ({ children }) => <span className="mb-1.5 block text-xs font-extrabold uppercase tracking-wider text-gray-500">{children}</span>;
 
@@ -21,8 +22,9 @@ function Stat({ icon, label, value, hint }) {
   );
 }
 
-export default function ClientProfile({ uid, me, orders, onSaved, onSeeOrders }) {
-  const [form, setForm] = useState({ nombre: me.nombre || "", cel: me.cel || "", direccion: me.direccion || "" });
+/** Perfil del cliente: datos personales, dirección de entrega y resumen de actividad. */
+export default function ClientProfile({ uid, me, orders, onSaved, onSeeOrders, onEditAddress }) {
+  const [form, setForm] = useState({ nombre: me.nombre || "", cel: me.cel || "" });
   const [msg, setMsg] = useState({ text: "", ok: false });
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setForm({ ...form, [k]: k === "cel" ? e.target.value.replace(/\D/g, "").slice(0, 10) : e.target.value });
@@ -77,16 +79,29 @@ export default function ClientProfile({ uid, me, orders, onSaved, onSeeOrders })
             <label className="block"><Label>Celular</Label>
               <input type="tel" inputMode="numeric" value={form.cel} onChange={set("cel")} placeholder="10 dígitos" autoComplete="tel-national" className={INPUT} />
             </label>
-            <label className="block"><Label>Dirección de entrega</Label>
-              <textarea maxLength={200} rows={3} value={form.direccion} onChange={set("direccion")} placeholder="Calle, número, colonia y referencias." className={`${INPUT} resize-none`} />
-              <span className="mt-1 block text-right text-[11px] text-gray-400">{form.direccion.length}/200</span>
-            </label>
             <button type="submit" disabled={busy} className="flex w-full items-center justify-center rounded-2xl bg-brand-coral px-5 py-4 font-display text-[15px] font-extrabold text-white shadow-[0_12px_28px_-6px_rgba(255,90,54,0.5)] transition hover:bg-brand-coralDark active:scale-[0.98] disabled:opacity-60 sm:w-auto sm:px-8">
               {busy ? "Guardando…" : "Guardar cambios"}
             </button>
             <p aria-live="polite" className={`text-sm font-semibold ${msg.ok ? "text-emerald-700" : "text-red-600"}`}>{msg.text}</p>
           </div>
         </form>
+
+        <div className="space-y-6">
+        <section className={`${GLASS} h-fit`}>
+          <h2 className="font-display text-xl font-extrabold text-brand-charcoal">Dirección de entrega</h2>
+          {me.direccion ? (
+            <div className="mt-3 space-y-1 text-sm">
+              <p className="font-bold text-brand-charcoal">{tipoLugar(me.dirTipo)?.icon} {addressLine(me)}</p>
+              {me.dirReferencias && <p className="text-gray-500">Referencias: {me.dirReferencias}</p>}
+              {me.ubicacion
+                ? <a className="inline-block text-xs font-bold text-brand-coral underline" href={mapsLink(me.ubicacion)} target="_blank" rel="noreferrer">Ver en el mapa</a>
+                : <p className="text-xs font-semibold text-amber-700">Falta marcarla en el mapa para poder entregarte.</p>}
+            </div>
+          ) : <p className="mt-3 text-sm text-gray-500">Aún no agregas tu dirección. Márcala en el mapa para ver los locales más cercanos y recibir tus pedidos.</p>}
+          <button type="button" onClick={onEditAddress} className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-brand-coral px-5 py-3.5 font-display text-[15px] font-extrabold text-white shadow-[0_10px_24px_-6px_rgba(255,90,54,0.5)] transition hover:bg-brand-coralDark active:scale-[0.98]">
+            {me.direccion ? 'Cambiar en el mapa' : '📍 Agregar dirección'}
+          </button>
+        </section>
 
         <section className={`${GLASS} h-fit`}>
           <h2 className="font-display text-xl font-extrabold text-brand-charcoal">Mi actividad</h2>
@@ -95,6 +110,7 @@ export default function ClientProfile({ uid, me, orders, onSaved, onSeeOrders })
             Ver mis pedidos →
           </button>
         </section>
+        </div>
       </div>
     </div>
   );
