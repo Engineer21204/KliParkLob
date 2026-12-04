@@ -143,9 +143,10 @@ export function loadGoogle() {
     };
     if (window.google?.maps?.importLibrary) return void done();
     const s = document.createElement("script");
-    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(GOOGLE_KEY)}&v=weekly&loading=async&language=es&region=MX`;
+    // Con loading=async la API termina de iniciar DESPUÉS de descargar el script: hay que esperar el "callback".
+    window.__klGmReady = done;
+    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(GOOGLE_KEY)}&v=weekly&loading=async&language=es&region=MX&callback=__klGmReady`;
     s.async = true;
-    s.onload = done;
     s.onerror = () => { console.error("[Google Maps] El navegador no pudo descargar maps.googleapis.com (¿bloqueado por Brave Shields, un bloqueador de anuncios o sin internet?)"); gPromise = null; s.remove(); reject({ code: "app/geo-service" }); };
     document.head.appendChild(s);
   });
